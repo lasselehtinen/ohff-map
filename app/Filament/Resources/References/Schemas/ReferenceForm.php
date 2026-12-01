@@ -12,7 +12,7 @@ class ReferenceForm
     {
         return $schema
             ->components([
-                TextInput::make('id')->label('ID')->disabled(),
+                TextInput::make('id')->label('ID')->numeric()->disabled(),
                 TextInput::make('reference')->disabled(),
                 TextInput::make('name')->disabled(),
                 Select::make('approval_status')
