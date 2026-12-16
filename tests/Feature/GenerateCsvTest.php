@@ -9,6 +9,7 @@ use App\Models\Reference;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -23,6 +24,9 @@ class GenerateCsvTest extends TestCase
      */
     public function test_user_activations_csv_is_generated_correctly()
     {
+        Http::preventStrayRequests();
+        Http::fake(['logsearch.wwff.co/directory/ohff-1079*' => Http::response(file_get_contents(base_path('tests/fixtures/wwff/ohff-1079.html')))]);
+
         // Create one known reference
         $reference = Reference::factory(['reference' => 'OHFF-1079', 'latest_activation_date' => now()])
             ->for(Program::factory())
