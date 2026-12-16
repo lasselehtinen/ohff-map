@@ -6,11 +6,14 @@ use App\Models\Reference;
 use App\Models\User;
 use DateTime;
 use Illuminate\Console\Command;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use RuntimeException;
 use Symfony\Component\DomCrawler\Crawler;
 
 class UpdateActivations extends Command
@@ -59,26 +62,24 @@ class UpdateActivations extends Command
         $bar->start();
 
         // Update activation dates and activations
-        $references->each(function ($reference, $key) use ($bar) {
-            $response = Http::get('https://wwff.co/directory/?showRef='.$reference['reference']);
-            $crawler = new Crawler($response->body());
+        $failures = [];
 
-            $table = $crawler->filterXPath('//*[@id="logsearch"]/form/table')->filter('tr')->each(function ($tr, $i) {
-                return $tr->filter('td')->each(function ($td, $i) {
-                    return trim($td->text());
-                });
-            });
+        $references->each(function ($reference, $key) use ($bar, &$failures) {
+            try {
+                $activations = $this->getActivations($reference);
+            } catch (ConnectionException|RequestException|RuntimeException $exception) {
+                $failures[] = $reference->reference.': '.Str::before($exception->getMessage(), "\n");
+                $bar->advance();
 
-            // Get first and latest activation dates
-            $dates = $this->getActivationDates($table);
-
-            if (is_array($dates)) {
-                $reference->first_activation_date = $dates[0];
-                $reference->latest_activation_date = $dates[1];
-                $reference->save();
+                return;
             }
 
-            $activations = $this->getActivations($table);
+            // Set first and latest activation dates
+            if ($activations->isNotEmpty()) {
+                $reference->first_activation_date = $activations->min('date')->format('Y-m-d');
+                $reference->latest_activation_date = $activations->max('date')->format('Y-m-d');
+                $reference->save();
+            }
 
             // Add user activations to reference
             $activations->each(function ($activation, $key) use ($reference) {
@@ -93,7 +94,7 @@ class UpdateActivations extends Command
 
                 if ($activationsOnReference->count() === 0) {
                     $user->activations()->attach($reference, [
-                        'activation_date' => $activation['date'],
+                        'activation_date' => $activation['date']->format('Y-m-d'),
                         'qso_count' => $activation['qso_count'],
                         'chaser_count' => $activation['chaser_count'],
                     ]);
@@ -108,52 +109,73 @@ class UpdateActivations extends Command
         // Clear the response cache
         Artisan::call('cache:warmup');
 
-        return 0;
+        // Fail the command so that the health check alerts if WWFF changes their site again
+        if ($failures !== []) {
+            $this->newLine();
+            $this->error('Could not read the activations for '.count($failures).' reference(s):');
+            collect($failures)->each(fn (string $failure) => $this->line($failure));
+
+            return self::FAILURE;
+        }
+
+        return self::SUCCESS;
     }
 
     /**
-     * Get the first and latest activation date
+     * Get the activations for the reference from WWFF Logsearch
      *
-     * @return array|null
-     */
-    public function getActivationDates($table)
-    {
-        $dates = collect($table)->filter(function ($row, $key) {
-            // Check that the row has four fields. First two should be dates and two after that should be digits
-            return count($row) === 4 && DateTime::createFromFormat('Y-m-d', $row[0]) !== false && DateTime::createFromFormat('Y-m-d', $row[1]) !== false && is_numeric($row[2]) && is_numeric($row[3]);
-        })->transform(function ($dates, $key) {
-            return array_slice($dates, 0, 2);
-        });
-
-        return $dates->first();
-    }
-
-    /**
-     * Get the activations
+     * @return Collection<int, array{date: DateTime, callsign: string, qso_count: int, chaser_count: int}>
      *
-     * @return Collection
+     * @throws ConnectionException|RequestException|RuntimeException
      */
-    public function getActivations($table)
+    public function getActivations(Reference $reference): Collection
     {
-        // Clean up all other than those that look like activations
-        $activations = collect($table)->filter(function ($row, $key) {
-            // Check that the row has four fields. First one should be dates, second callsign and two after that should be digits
-            return count($row) === 4 && DateTime::createFromFormat('Y-m-d', $row[0]) !== false && DateTime::createFromFormat('Y-m-d', $row[1]) === false && is_numeric($row[2]) && is_numeric($row[3]);
-        })->map(function ($activation, $key) {
-            // Remap and remove the (op: OHXXXX) from callsigns
-            $activationDate = DateTime::createFromFormat('Y-m-d', strtok($activation[0], ' '));
-            $callsignParts = explode('/', strtok($activation[1], ' '));
-            $callsign = $this->findLongestStringFromArray($callsignParts);
+        $response = Http::timeout(30)
+            ->retry(3, 1000)
+            ->get('https://logsearch.wwff.co/directory/'.Str::lower($reference->reference), ['embed' => 1]);
+
+        $crawler = new Crawler($response->body());
+
+        if (! Str::contains($crawler->filter('h1')->text(''), $reference->reference)) {
+            throw new RuntimeException('The page is not for this reference');
+        }
+
+        $rows = collect($crawler->filter('table tr')->each(function (Crawler $tr) {
+            return $tr->filter('th, td')->each(fn (Crawler $cell) => trim($cell->text()));
+        }));
+
+        // References without any activations do not have the table at all
+        if ($rows->isEmpty() && is_null($reference->latest_activation_date)) {
+            return collect();
+        }
+
+        // Find the columns by their headings, so that new or moved columns are not misread
+        $headings = $rows->shift() ?? [];
+        $columns = array_flip($headings);
+
+        foreach (['Date', 'Station Call', 'QSOs', 'Chasers'] as $heading) {
+            if (! isset($columns[$heading])) {
+                throw new RuntimeException('The activations table does not have the column '.$heading);
+            }
+        }
+
+        return $rows->map(function (array $row) use ($columns, $headings) {
+            $date = DateTime::createFromFormat('Y-m-d', $row[$columns['Date']] ?? '');
+
+            if (count($row) !== count($headings) || $date === false) {
+                throw new RuntimeException('Unexpected row in the activations table: '.implode(', ', $row));
+            }
+
+            // Remove the (op: OHXXXX) and prefixes / suffixes from callsigns
+            $callsignParts = explode('/', strtok($row[$columns['Station Call']], ' '));
 
             return [
-                'date' => ($activationDate !== false) ? $activationDate : null,
-                'callsign' => $callsign,
-                'qso_count' => intval($activation[2]),
-                'chaser_count' => intval($activation[3]),
+                'date' => $date,
+                'callsign' => $this->findLongestStringFromArray($callsignParts),
+                'qso_count' => intval($row[$columns['QSOs']]),
+                'chaser_count' => intval($row[$columns['Chasers']]),
             ];
         });
-
-        return $activations;
     }
 
     /**
