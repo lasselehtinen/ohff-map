@@ -24,5 +24,8 @@
         "algoliasearch": "^4.11.0",
         "instantsearch.css": "^7.4.5",
         "vue-instantsearch": "^4.1.1"
+    },
+    "overrides": {
+        "webpack": "5.105.4"
     }
 }
