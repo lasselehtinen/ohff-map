@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\Tm35FinConverter;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -9,16 +10,10 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Laravel\Scout\Searchable;
 use MatanYadaev\EloquentSpatial\Objects\Point;
 use MatanYadaev\EloquentSpatial\Traits\HasSpatial;
-use PHPCoord\CoordinateReferenceSystem\Geographic2D;
-use PHPCoord\CoordinateReferenceSystem\Projected;
-use PHPCoord\Exception\UnknownConversionException;
-use PHPCoord\Point\GeographicPoint;
-use PHPCoord\UnitOfMeasure\Angle\Degree;
 
 class Reference extends Model
 {
@@ -148,8 +143,7 @@ class Reference extends Model
     }
 
     /**
-     * Return ETRS89 coordinates for the given reference. Only the coordinates are
-     * cached, because unserializing the whole point is slow when done for every marker.
+     * Return ETRS89 coordinates for the given reference.
      *
      * @return array{northing: string, easting: string}|null
      */
@@ -159,24 +153,6 @@ class Reference extends Model
             return null;
         }
 
-        return Cache::rememberForever('etrs89-coordinates-'.$this->id, function () {
-            // Converting from WGS 84 to ETRS89
-            $from = GeographicPoint::create(
-                Geographic2D::fromSRID(Geographic2D::EPSG_WGS_84),
-                new Degree($this->location->latitude),
-                new Degree($this->location->longitude),
-                null
-            );
-
-            $toCRS = Projected::fromSRID(Projected::EPSG_ETRS89_TM35FIN_N_E);
-
-            try {
-                $point = $from->convert($toCRS);
-
-                return ['northing' => (string) $point->getNorthing(), 'easting' => (string) $point->getEasting()];
-            } catch (UnknownConversionException $e) {
-                return null;
-            }
-        });
+        return Tm35FinConverter::convert($this->location->latitude, $this->location->longitude);
     }
 }

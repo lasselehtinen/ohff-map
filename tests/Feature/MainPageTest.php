@@ -9,7 +9,6 @@ use App\Models\Program;
 use App\Models\Reference;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use MatanYadaev\EloquentSpatial\Objects\Point;
 use Tests\TestCase;
@@ -117,18 +116,26 @@ class MainPageTest extends TestCase
         $this->assertArrayNotHasKey($untouched->id, $activators);
     }
 
-    public function testCoordinatesAreConvertedAndCachedAsPlainValues()
+    public function testCoordinatesAreConvertedToTm35fin()
     {
-        $reference = new Reference;
-        $reference->id = 123;
-        $reference->location = new Point(60.1699, 24.9384);
+        // Expected values are from php-coord, which also corrects the under one metre difference of WGS 84 and ETRS89
+        $cases = [
+            'Helsinki' => [60.1699, 24.9384, 6672117.81, 385610.58],
+            'Northernmost, OHFF-1806' => [69.977, 28, 7763620.98, 538211.22],
+            'Westernmost, OHFF-1426' => [60.30055, 19.13403, 6710825.33, 65937.22],
+            'Easternmost, OHFF-0337' => [62.97416, 31.40383, 6990353.69, 723132.55],
+        ];
 
-        $coordinates = $reference->getETRS89Coordinates();
+        foreach ($cases as $name => [$latitude, $longitude, $northing, $easting]) {
+            $reference = new Reference;
+            $reference->location = new Point($latitude, $longitude);
 
-        $this->assertEqualsWithDelta(6672117.81, (float) $coordinates['northing'], 0.01);
-        $this->assertEqualsWithDelta(385610.58, (float) $coordinates['easting'], 0.01);
-        $this->assertSame($coordinates, Cache::get('etrs89-coordinates-123'));
-        $this->assertIsString($coordinates['northing']);
+            $coordinates = $reference->getETRS89Coordinates();
+
+            $this->assertEqualsWithDelta($northing, (float) $coordinates['northing'], 1, $name);
+            $this->assertEqualsWithDelta($easting, (float) $coordinates['easting'], 1, $name);
+            $this->assertMatchesRegularExpression('/^\d+\.\d{2}$/', $coordinates['northing']);
+        }
     }
 
     public function testReferenceWithoutLocationHasNoCoordinates()

@@ -29,8 +29,6 @@
         "league/csv": "^9.7",
         "league/flysystem-aws-s3-v3": "^3.22",
         "matanyadaev/laravel-eloquent-spatial": "^4.8",
-        "php-coord/datapack-europe": "^1.2",
-        "php-coord/php-coord": "^5.0",
         "spatie/laravel-backup": "^10.0",
         "spatie/laravel-query-builder": "^6.4",
         "spatie/laravel-responsecache": "^8.0",
